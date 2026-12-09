@@ -10,6 +10,7 @@ const MonthlyKitchenConsumptionReport = () => {
     // Filters
     const [monthsCount, setMonthsCount] = useState('1');
     const [startMonth, setStartMonth] = useState(new Date().toISOString().slice(0, 7));
+    const [itemSearch, setItemSearch] = useState('');
     const [monthColumns, setMonthColumns] = useState([]);
 
     useEffect(() => {
@@ -78,8 +79,13 @@ const MonthlyKitchenConsumptionReport = () => {
         return date.toLocaleString('default', { month: 'long', year: 'numeric' });
     };
 
+    const normalizedSearch = itemSearch.trim().toLowerCase();
+    const filteredReportData = normalizedSearch
+        ? reportData.filter(d => (d.item_name || '').toLowerCase().includes(normalizedSearch))
+        : reportData;
+
     // Grouping by Item for the pivot table
-    const itemPivotData = reportData.reduce((acc, curr) => {
+    const itemPivotData = filteredReportData.reduce((acc, curr) => {
         if (!acc[curr.item_name]) {
             acc[curr.item_name] = {
                 name: curr.item_name,
@@ -104,12 +110,23 @@ const MonthlyKitchenConsumptionReport = () => {
     // Use the calculated monthColumns instead of deriving from data
     const sortedMonths = monthColumns;
 
-    // Calculate Column Totals (Monthly Totals)
+    // Calculate Column Totals (Monthly Totals) from full reportData so Period Summary & People counts stay unchanged
     const monthTotals = sortedMonths.reduce((acc, month) => {
         const monthRows = reportData.filter(d => d.month === month);
         acc[month] = {
             total_cost: monthRows.reduce((sum, r) => sum + r.total_cost, 0),
             total_people: monthRows.length > 0 ? monthRows[0].total_people : 0
+        };
+        return acc;
+    }, {});
+
+    // Filtered column totals for the displayed table rows
+    const displayedMonthTotals = sortedMonths.reduce((acc, month) => {
+        const monthRows = filteredReportData.filter(d => d.month === month);
+        const totalPeople = monthTotals[month]?.total_people || 0;
+        acc[month] = {
+            total_cost: monthRows.reduce((sum, r) => sum + r.total_cost, 0),
+            total_people: totalPeople
         };
         return acc;
     }, {});
@@ -147,6 +164,17 @@ const MonthlyKitchenConsumptionReport = () => {
                         className="glass-input"
                         value={startMonth}
                         onChange={(e) => setStartMonth(e.target.value)}
+                    />
+                </div>
+
+                <div className="form-group-stack">
+                    <label>ITEM NAME</label>
+                    <input
+                        type="text"
+                        className="glass-input"
+                        placeholder="Search item name..."
+                        value={itemSearch}
+                        onChange={(e) => setItemSearch(e.target.value)}
                     />
                 </div>
 
@@ -250,7 +278,15 @@ const MonthlyKitchenConsumptionReport = () => {
                                 </tr>
                             </thead>
                             <tbody>
-                                {sortedItems.map((item) => (
+                                {sortedItems.length === 0 ? (
+                                    <tr>
+                                        <td colSpan={sortedMonths.length + 2} style={{ padding: '3rem 1rem', color: 'var(--text-muted)' }}>
+                                            {normalizedSearch
+                                                ? `No items found matching "${itemSearch.trim()}".`
+                                                : 'No consumption data found for the selected period.'}
+                                        </td>
+                                    </tr>
+                                ) : sortedItems.map((item) => (
                                     <tr key={item.name} className="trend-row-item themed-row">
                                         <td className="sticky-col first-col item-name-cell">
                                             {item.name}
@@ -297,16 +333,16 @@ const MonthlyKitchenConsumptionReport = () => {
                                     {sortedMonths.map(month => (
                                         <td key={month} className="footer-cell" style={{ textAlign: 'center' }}>
                                             <div style={{ fontWeight: '800', fontSize: '1.1rem' }}>
-                                                ₹{(monthTotals[month]?.total_cost || 0).toLocaleString(undefined, { maximumFractionDigits: 0 })}
+                                                ₹{(displayedMonthTotals[month]?.total_cost || 0).toLocaleString(undefined, { maximumFractionDigits: 0 })}
                                             </div>
                                             <div style={{ fontSize: '0.7rem', color: 'var(--color-primary)' }}>
-                                                Avg: ₹{(monthTotals[month] && monthTotals[month].total_people > 0 ? monthTotals[month].total_cost / monthTotals[month].total_people : 0).toLocaleString(undefined, { maximumFractionDigits: 2 })}
+                                                Avg: ₹{(displayedMonthTotals[month] && displayedMonthTotals[month].total_people > 0 ? displayedMonthTotals[month].total_cost / displayedMonthTotals[month].total_people : 0).toLocaleString(undefined, { maximumFractionDigits: 2 })}
                                             </div>
                                         </td>
                                     ))}
                                     <td className="sticky-col total-col grand-total-cell" style={{ textAlign: 'center' }}>
                                         <div style={{ fontSize: '1.2rem' }}>
-                                            ₹{Object.values(monthTotals).reduce((sum, m) => sum + m.total_cost, 0).toLocaleString(undefined, { maximumFractionDigits: 0 })}
+                                            ₹{Object.values(displayedMonthTotals).reduce((sum, m) => sum + m.total_cost, 0).toLocaleString(undefined, { maximumFractionDigits: 0 })}
                                         </div>
                                     </td>
                                 </tr>
