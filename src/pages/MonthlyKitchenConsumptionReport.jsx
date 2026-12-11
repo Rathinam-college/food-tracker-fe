@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import api from '../services/api';
 
 const MonthlyKitchenConsumptionReport = () => {
@@ -10,12 +10,26 @@ const MonthlyKitchenConsumptionReport = () => {
     // Filters
     const [monthsCount, setMonthsCount] = useState('1');
     const [startMonth, setStartMonth] = useState(new Date().toISOString().slice(0, 7));
+    const [selectedItem, setSelectedItem] = useState('');
+    const [itemSearch, setItemSearch] = useState('');
+    const [isItemDropdownOpen, setIsItemDropdownOpen] = useState(false);
     const [monthColumns, setMonthColumns] = useState([]);
+    const itemFilterRef = useRef(null);
 
     useEffect(() => {
         fetchReport();
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [monthsCount, startMonth]);
+
+    useEffect(() => {
+        const handleClickOutside = (event) => {
+            if (itemFilterRef.current && !itemFilterRef.current.contains(event.target)) {
+                setIsItemDropdownOpen(false);
+            }
+        };
+        document.addEventListener('mousedown', handleClickOutside);
+        return () => document.removeEventListener('mousedown', handleClickOutside);
+    }, []);
 
     const fetchReport = async () => {
         setLoading(true);
@@ -41,6 +55,9 @@ const MonthlyKitchenConsumptionReport = () => {
             };
             const data = await api.getMonthlyKitchenConsumptions(params);
             setReportData(data);
+            setSelectedItem(currentItem => (
+                data.some(row => row.item_name === currentItem) ? currentItem : ''
+            ));
         } catch (err) {
             console.error("Failed to fetch monthly report:", err);
             setError("Failed to load monthly kitchen consumption data.");
@@ -78,8 +95,21 @@ const MonthlyKitchenConsumptionReport = () => {
         return date.toLocaleString('default', { month: 'long', year: 'numeric' });
     };
 
+    const availableItems = [...new Set(
+        reportData
+            .map(row => row.item_name)
+            .filter(itemName => typeof itemName === 'string' && itemName.trim())
+    )].sort((a, b) => a.localeCompare(b));
+    const normalizedSearch = itemSearch.trim().toLowerCase();
+    const filteredItemOptions = availableItems.filter(itemName =>
+        itemName.toLowerCase().includes(normalizedSearch)
+    );
+    const filteredReportData = selectedItem
+        ? reportData.filter(d => d.item_name === selectedItem)
+        : reportData;
+
     // Grouping by Item for the pivot table
-    const itemPivotData = reportData.reduce((acc, curr) => {
+    const itemPivotData = filteredReportData.reduce((acc, curr) => {
         if (!acc[curr.item_name]) {
             acc[curr.item_name] = {
                 name: curr.item_name,
@@ -104,12 +134,23 @@ const MonthlyKitchenConsumptionReport = () => {
     // Use the calculated monthColumns instead of deriving from data
     const sortedMonths = monthColumns;
 
-    // Calculate Column Totals (Monthly Totals)
+    // Calculate Column Totals (Monthly Totals) from full reportData so Period Summary & People counts stay unchanged
     const monthTotals = sortedMonths.reduce((acc, month) => {
         const monthRows = reportData.filter(d => d.month === month);
         acc[month] = {
             total_cost: monthRows.reduce((sum, r) => sum + r.total_cost, 0),
             total_people: monthRows.length > 0 ? monthRows[0].total_people : 0
+        };
+        return acc;
+    }, {});
+
+    // Filtered column totals for the displayed table rows
+    const displayedMonthTotals = sortedMonths.reduce((acc, month) => {
+        const monthRows = filteredReportData.filter(d => d.month === month);
+        const totalPeople = monthTotals[month]?.total_people || 0;
+        acc[month] = {
+            total_cost: monthRows.reduce((sum, r) => sum + r.total_cost, 0),
+            total_people: totalPeople
         };
         return acc;
     }, {});
@@ -148,6 +189,88 @@ const MonthlyKitchenConsumptionReport = () => {
                         value={startMonth}
                         onChange={(e) => setStartMonth(e.target.value)}
                     />
+                </div>
+
+                <div className="form-group-stack item-filter-control" ref={itemFilterRef}>
+                    <label id="monthly-item-filter-label">ITEM NAME</label>
+                    <button
+                        type="button"
+                        className="glass-input item-filter-trigger"
+                        aria-labelledby="monthly-item-filter-label"
+                        aria-haspopup="listbox"
+                        aria-expanded={isItemDropdownOpen}
+                        aria-controls="monthly-item-filter-options"
+                        disabled={loading || availableItems.length === 0}
+                        onClick={() => {
+                            setItemSearch('');
+                            setIsItemDropdownOpen(open => !open);
+                        }}
+                    >
+                        <span>{selectedItem || 'All items'}</span>
+                        <span aria-hidden="true">{isItemDropdownOpen ? '▴' : '▾'}</span>
+                    </button>
+                    {isItemDropdownOpen && (
+                        <div className="item-filter-menu">
+                            <input
+                                type="search"
+                                className="glass-input item-filter-search"
+                                placeholder="Search item names..."
+                                aria-label="Search item names"
+                                autoFocus
+                                value={itemSearch}
+                                onChange={event => setItemSearch(event.target.value)}
+                                onKeyDown={event => {
+                                    if (event.key === 'Escape') {
+                                        setIsItemDropdownOpen(false);
+                                        itemFilterRef.current
+                                            ?.querySelector('.item-filter-trigger')
+                                            ?.focus();
+                                    }
+                                }}
+                            />
+                            <div
+                                id="monthly-item-filter-options"
+                                className="item-filter-options"
+                                role="listbox"
+                                aria-label="Item names"
+                            >
+                                <button
+                                    type="button"
+                                    className="item-filter-option"
+                                    role="option"
+                                    aria-selected={!selectedItem}
+                                    onClick={() => {
+                                        setSelectedItem('');
+                                        setItemSearch('');
+                                        setIsItemDropdownOpen(false);
+                                    }}
+                                >
+                                    All items
+                                </button>
+                                {filteredItemOptions.map(itemName => (
+                                    <button
+                                        key={itemName}
+                                        type="button"
+                                        className="item-filter-option"
+                                        role="option"
+                                        aria-selected={selectedItem === itemName}
+                                        onClick={() => {
+                                            setSelectedItem(itemName);
+                                            setItemSearch('');
+                                            setIsItemDropdownOpen(false);
+                                        }}
+                                    >
+                                        {itemName}
+                                    </button>
+                                ))}
+                                {filteredItemOptions.length === 0 && (
+                                    <div className="item-filter-empty" role="status">
+                                        No items match this search.
+                                    </div>
+                                )}
+                            </div>
+                        </div>
+                    )}
                 </div>
 
                 <div className="grid-action-align" style={{ gridColumn: '1 / -1' }}>
@@ -250,7 +373,15 @@ const MonthlyKitchenConsumptionReport = () => {
                                 </tr>
                             </thead>
                             <tbody>
-                                {sortedItems.map((item) => (
+                                {sortedItems.length === 0 ? (
+                                    <tr>
+                                        <td colSpan={sortedMonths.length + 2} style={{ padding: '3rem 1rem', color: 'var(--text-muted)' }}>
+                                            {selectedItem
+                                                ? `No consumption data found for "${selectedItem}" in the selected period.`
+                                                : 'No consumption data found for the selected period.'}
+                                        </td>
+                                    </tr>
+                                ) : sortedItems.map((item) => (
                                     <tr key={item.name} className="trend-row-item themed-row">
                                         <td className="sticky-col first-col item-name-cell">
                                             {item.name}
@@ -297,16 +428,16 @@ const MonthlyKitchenConsumptionReport = () => {
                                     {sortedMonths.map(month => (
                                         <td key={month} className="footer-cell" style={{ textAlign: 'center' }}>
                                             <div style={{ fontWeight: '800', fontSize: '1.1rem' }}>
-                                                ₹{(monthTotals[month]?.total_cost || 0).toLocaleString(undefined, { maximumFractionDigits: 0 })}
+                                                ₹{(displayedMonthTotals[month]?.total_cost || 0).toLocaleString(undefined, { maximumFractionDigits: 0 })}
                                             </div>
                                             <div style={{ fontSize: '0.7rem', color: 'var(--color-primary)' }}>
-                                                Avg: ₹{(monthTotals[month] && monthTotals[month].total_people > 0 ? monthTotals[month].total_cost / monthTotals[month].total_people : 0).toLocaleString(undefined, { maximumFractionDigits: 2 })}
+                                                Avg: ₹{(displayedMonthTotals[month] && displayedMonthTotals[month].total_people > 0 ? displayedMonthTotals[month].total_cost / displayedMonthTotals[month].total_people : 0).toLocaleString(undefined, { maximumFractionDigits: 2 })}
                                             </div>
                                         </td>
                                     ))}
                                     <td className="sticky-col total-col grand-total-cell" style={{ textAlign: 'center' }}>
                                         <div style={{ fontSize: '1.2rem' }}>
-                                            ₹{Object.values(monthTotals).reduce((sum, m) => sum + m.total_cost, 0).toLocaleString(undefined, { maximumFractionDigits: 0 })}
+                                            ₹{Object.values(displayedMonthTotals).reduce((sum, m) => sum + m.total_cost, 0).toLocaleString(undefined, { maximumFractionDigits: 0 })}
                                         </div>
                                     </td>
                                 </tr>
@@ -444,6 +575,79 @@ const MonthlyKitchenConsumptionReport = () => {
                 .table-scroll-xl::-webkit-scrollbar-thumb {
                     background: var(--border-glass-bright);
                     border-radius: 4px;
+                }
+
+                .item-filter-control {
+                    position: relative;
+                }
+
+                .item-filter-trigger {
+                    display: flex;
+                    align-items: center;
+                    justify-content: space-between;
+                    gap: 0.75rem;
+                    text-align: left;
+                    cursor: pointer;
+                    font: inherit;
+                }
+
+                .item-filter-trigger:disabled {
+                    cursor: not-allowed;
+                    opacity: 0.6;
+                }
+
+                .item-filter-menu {
+                    position: absolute;
+                    top: calc(100% + 0.4rem);
+                    left: 0;
+                    right: 0;
+                    z-index: 40;
+                    padding: 0.6rem;
+                    border: 1px solid var(--border-glass);
+                    border-radius: 12px;
+                    background: var(--bg-navbar);
+                    box-shadow: 0 12px 30px rgba(0, 0, 0, 0.45);
+                }
+
+                .item-filter-search {
+                    margin-bottom: 0.5rem;
+                }
+
+                .item-filter-options {
+                    display: flex;
+                    flex-direction: column;
+                    gap: 0.2rem;
+                    max-height: 240px;
+                    overflow-y: auto;
+                }
+
+                .item-filter-option {
+                    width: 100%;
+                    padding: 0.65rem 0.75rem;
+                    border: 0;
+                    border-radius: 7px;
+                    background: transparent;
+                    color: var(--text-main);
+                    text-align: left;
+                    font: inherit;
+                    cursor: pointer;
+                }
+
+                .item-filter-option:hover,
+                .item-filter-option[aria-selected="true"] {
+                    background: var(--bg-glass);
+                    color: var(--color-primary);
+                }
+
+                .item-filter-option:focus-visible {
+                    outline: 2px solid var(--color-primary);
+                    outline-offset: -2px;
+                }
+
+                .item-filter-empty {
+                    padding: 0.75rem;
+                    color: var(--text-muted);
+                    font-size: 0.875rem;
                 }
             `}} />
         </div>
