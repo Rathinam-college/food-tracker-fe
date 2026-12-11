@@ -1,11 +1,14 @@
 import React, { useState, useEffect, useRef } from 'react';
 import api from '../services/api';
+import html2pdf from 'html2pdf.js';
 
 const MonthlyKitchenConsumptionReport = () => {
     const [reportData, setReportData] = useState([]);
     const [loading, setLoading] = useState(true);
     const [exporting, setExporting] = useState(false);
     const [error, setError] = useState(null);
+    const [isExportingSpecialEventPdf, setIsExportingSpecialEventPdf] = useState(false);
+    const [specialEventPdfError, setSpecialEventPdfError] = useState('');
 
     // Filters
     const [monthsCount, setMonthsCount] = useState('1');
@@ -13,8 +16,12 @@ const MonthlyKitchenConsumptionReport = () => {
     const [selectedItem, setSelectedItem] = useState('');
     const [itemSearch, setItemSearch] = useState('');
     const [isItemDropdownOpen, setIsItemDropdownOpen] = useState(false);
+    const [isSpecialEventPreviewOpen, setIsSpecialEventPreviewOpen] = useState(false);
     const [monthColumns, setMonthColumns] = useState([]);
     const itemFilterRef = useRef(null);
+    const specialEventPdfContentRef = useRef(null);
+    const specialEventDialogRef = useRef(null);
+    const specialEventScrollRef = useRef(null);
 
     useEffect(() => {
         fetchReport();
@@ -30,6 +37,17 @@ const MonthlyKitchenConsumptionReport = () => {
         document.addEventListener('mousedown', handleClickOutside);
         return () => document.removeEventListener('mousedown', handleClickOutside);
     }, []);
+
+    useEffect(() => {
+        if (!isSpecialEventPreviewOpen) return;
+        const handleEscape = (event) => {
+            if (event.key === 'Escape' && !isExportingSpecialEventPdf) {
+                setIsSpecialEventPreviewOpen(false);
+            }
+        };
+        document.addEventListener('keydown', handleEscape);
+        return () => document.removeEventListener('keydown', handleEscape);
+    }, [isSpecialEventPreviewOpen, isExportingSpecialEventPdf]);
 
     const fetchReport = async () => {
         setLoading(true);
@@ -89,11 +107,80 @@ const MonthlyKitchenConsumptionReport = () => {
         }
     };
 
+    const handleSpecialEventPdfDownload = async () => {
+        const element = specialEventPdfContentRef.current;
+        if (!element) {
+            setSpecialEventPdfError('The event report is not ready to download.');
+            return;
+        }
+
+        const dialog = specialEventDialogRef.current;
+        const scrollContainer = specialEventScrollRef.current;
+        const originalWidth = element.style.width;
+        const originalMaxWidth = element.style.maxWidth;
+        const originalDialogMaxHeight = dialog?.style.maxHeight;
+        const originalDialogOverflow = dialog?.style.overflow;
+        const originalScrollMaxHeight = scrollContainer?.style.maxHeight;
+        const originalScrollOverflow = scrollContainer?.style.overflow;
+
+        setIsExportingSpecialEventPdf(true);
+        setSpecialEventPdfError('');
+        element.style.width = '190mm';
+        element.style.maxWidth = 'none';
+        if (dialog) {
+            dialog.style.maxHeight = 'none';
+            dialog.style.overflow = 'visible';
+        }
+        if (scrollContainer) {
+            scrollContainer.style.maxHeight = 'none';
+            scrollContainer.style.overflow = 'visible';
+        }
+
+        try {
+            const latestMonth = monthColumns[monthColumns.length - 1] || startMonth;
+            await html2pdf().set({
+                margin: [10, 10, 12, 10],
+                filename: `Special_Event_Expenditure_${latestMonth}.pdf`,
+                image: { type: 'jpeg', quality: 0.98 },
+                html2canvas: {
+                    scale: 2,
+                    useCORS: true,
+                    backgroundColor: '#ffffff',
+                    windowWidth: 1024,
+                    scrollY: 0,
+                    scrollX: 0
+                },
+                jsPDF: { unit: 'mm', format: 'a4', orientation: 'portrait' },
+                pagebreak: { mode: ['css', 'legacy'], avoid: ['.special-event-pdf-row'] }
+            }).from(element).save();
+        } catch (downloadError) {
+            console.error('Failed to download Special Event expenditure PDF:', downloadError);
+            setSpecialEventPdfError('PDF download failed. Please try again.');
+        } finally {
+            element.style.width = originalWidth;
+            element.style.maxWidth = originalMaxWidth;
+            if (dialog) {
+                dialog.style.maxHeight = originalDialogMaxHeight;
+                dialog.style.overflow = originalDialogOverflow;
+            }
+            if (scrollContainer) {
+                scrollContainer.style.maxHeight = originalScrollMaxHeight;
+                scrollContainer.style.overflow = originalScrollOverflow;
+            }
+            setIsExportingSpecialEventPdf(false);
+        }
+    };
+
     const formatMonthName = (monthKey) => {
         const [year, month] = monthKey.split('-');
         const date = new Date(year, parseInt(month) - 1);
         return date.toLocaleString('default', { month: 'long', year: 'numeric' });
     };
+
+    const formatCurrency = (amount) => `₹${Number(amount || 0).toLocaleString('en-IN', {
+        minimumFractionDigits: 2,
+        maximumFractionDigits: 2
+    })}`;
 
     const availableItems = [...new Set(
         reportData
@@ -143,6 +230,54 @@ const MonthlyKitchenConsumptionReport = () => {
         };
         return acc;
     }, {});
+
+    const purchaseTypeTotals = reportData.reduce((totals, row) => {
+        totals.regular += Number(row.regular_purchase_cost || 0);
+        totals.specialEvent += Number(row.special_event_cost || 0);
+        totals.unclassified += Number(row.unclassified_cost || 0);
+        return totals;
+    }, { regular: 0, specialEvent: 0, unclassified: 0 });
+
+    const purchaseTypeStats = [
+        {
+            label: 'Regular Purchase Expenditure',
+            value: purchaseTypeTotals.regular,
+            icon: '🧾',
+            color: '#3498db'
+        },
+        {
+            key: 'specialEvent',
+            label: 'Special Event Expenditure',
+            value: purchaseTypeTotals.specialEvent,
+            icon: '🎉',
+            color: '#9b59b6'
+        },
+        ...(purchaseTypeTotals.unclassified > 0 ? [{
+            label: 'Unclassified Expenditure',
+            value: purchaseTypeTotals.unclassified,
+            icon: '❔',
+            color: '#95a5a6'
+        }] : [])
+    ];
+
+    const specialEventDetails = reportData
+        .flatMap(row => (row.special_event_details || []).map(detail => ({
+            ...detail,
+            item_id: row.item_id,
+            item_name: row.item_name,
+            month: row.month,
+            unit: row.unit
+        })))
+        .sort((a, b) => (
+            b.month.localeCompare(a.month)
+            || a.item_name.localeCompare(b.item_name)
+            || a.event_name.localeCompare(b.event_name)
+        ));
+    const reportPeriodLabel = sortedMonths.length === 1
+        ? formatMonthName(sortedMonths[0])
+        : sortedMonths.length > 1
+            ? `${formatMonthName(sortedMonths[0])} - ${formatMonthName(sortedMonths[sortedMonths.length - 1])}`
+            : 'Selected period';
 
     // Filtered column totals for the displayed table rows
     const displayedMonthTotals = sortedMonths.reduce((acc, month) => {
@@ -305,41 +440,345 @@ const MonthlyKitchenConsumptionReport = () => {
 
             {/* Summary Cards */}
             {!loading && reportData.length > 0 && (
-                <div className="responsive-grid grid-3" style={{ marginBottom: '2.5rem' }}>
-                    {[
-                        {
-                            label: 'Total Period Expenditure',
-                            value: `₹${reportData.reduce((acc, curr) => acc + parseFloat(curr.total_cost || 0), 0).toLocaleString(undefined, { maximumFractionDigits: 0 })}`,
-                            icon: '💰',
-                            color: '#2ecc71'
-                        },
-                        {
-                            label: 'Total Production Count',
-                            value: Object.values(monthTotals).reduce((acc, curr) => acc + curr.total_people, 0).toLocaleString(),
-                            icon: '👥',
-                            color: '#3498db'
-                        },
-                        {
-                            label: 'Overall Period Avg / Production',
-                            value: (() => {
-                                const totalCost = reportData.reduce((acc, curr) => acc + parseFloat(curr.total_cost || 0), 0);
-                                const totalPeople = Object.values(monthTotals).reduce((acc, curr) => acc + curr.total_people, 0);
-                                return `₹${(totalPeople > 0 ? totalCost / totalPeople : 0).toLocaleString(undefined, { maximumFractionDigits: 2 })}`;
-                            })(),
-                            icon: '📉',
-                            color: '#e67e22'
-                        }
-                    ].map((stat, idx) => (
-                        <div key={idx} className="glass animate-fade-in" style={{ padding: '1.5rem', borderRadius: '20px', borderLeft: `5px solid ${stat.color}`, animationDelay: `${idx * 0.1}s` }}>
-                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                                <div>
-                                    <div style={{ color: 'var(--text-muted)', fontSize: '0.85rem', fontWeight: 600, textTransform: 'uppercase', letterSpacing: '1px', marginBottom: '0.5rem' }}>{stat.label}</div>
-                                    <div style={{ fontSize: '1.8rem', fontWeight: 800 }}>{stat.value}</div>
+                <>
+                    <div className="responsive-grid" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', marginBottom: '1rem' }}>
+                        {purchaseTypeStats.map((stat, idx) => {
+                            const contents = (
+                                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                                    <div>
+                                        <div style={{ color: 'var(--text-muted)', fontSize: '0.85rem', fontWeight: 600, textTransform: 'uppercase', letterSpacing: '1px', marginBottom: '0.5rem' }}>{stat.label}</div>
+                                        <div style={{ fontSize: '1.8rem', fontWeight: 800 }}>₹{stat.value.toLocaleString(undefined, { maximumFractionDigits: 2 })}</div>
+                                        {stat.key === 'specialEvent' && (
+                                            <div style={{ color: 'var(--text-muted)', fontSize: '0.75rem', marginTop: '0.4rem' }}>Click to view item details</div>
+                                        )}
+                                    </div>
+                                    <span style={{ fontSize: '2.5rem', opacity: 0.8 }}>{stat.icon}</span>
                                 </div>
-                                <span style={{ fontSize: '2.5rem', opacity: 0.8 }}>{stat.icon}</span>
+                            );
+                            const cardStyle = {
+                                padding: '1.5rem',
+                                borderRadius: '20px',
+                                borderLeft: `5px solid ${stat.color}`,
+                                animationDelay: `${idx * 0.1}s`
+                            };
+
+                            return stat.key === 'specialEvent' ? (
+                                <button
+                                    key={stat.key}
+                                    type="button"
+                                    className="glass animate-fade-in"
+                                    aria-haspopup="dialog"
+                                    aria-label={`View ${stat.label} details`}
+                                    onClick={() => {
+                                        setSpecialEventPdfError('');
+                                        setIsSpecialEventPreviewOpen(true);
+                                    }}
+                                    style={{
+                                        ...cardStyle,
+                                        width: '100%',
+                                        color: 'var(--text-main)',
+                                        font: 'inherit',
+                                        textAlign: 'left',
+                                        cursor: 'pointer',
+                                        appearance: 'none'
+                                    }}
+                                >
+                                    {contents}
+                                </button>
+                            ) : (
+                                <div key={stat.label} className="glass animate-fade-in" style={cardStyle}>
+                                    {contents}
+                                </div>
+                            );
+                        })}
+                    </div>
+                    <div className="responsive-grid grid-3" style={{ marginBottom: '2.5rem' }}>
+                        {[
+                            {
+                                label: 'Total Period Expenditure',
+                                value: `₹${reportData.reduce((acc, curr) => acc + parseFloat(curr.total_cost || 0), 0).toLocaleString(undefined, { maximumFractionDigits: 0 })}`,
+                                icon: '💰',
+                                color: '#2ecc71'
+                            },
+                            {
+                                label: 'Total Production Count',
+                                value: Object.values(monthTotals).reduce((acc, curr) => acc + curr.total_people, 0).toLocaleString(),
+                                icon: '👥',
+                                color: '#3498db'
+                            },
+                            {
+                                label: 'Overall Period Avg / Production',
+                                value: (() => {
+                                    const totalCost = reportData.reduce((acc, curr) => acc + parseFloat(curr.total_cost || 0), 0);
+                                    const totalPeople = Object.values(monthTotals).reduce((acc, curr) => acc + curr.total_people, 0);
+                                    return `₹${(totalPeople > 0 ? totalCost / totalPeople : 0).toLocaleString(undefined, { maximumFractionDigits: 2 })}`;
+                                })(),
+                                icon: '📉',
+                                color: '#e67e22'
+                            }
+                        ].map((stat, idx) => (
+                            <div key={idx} className="glass animate-fade-in" style={{ padding: '1.5rem', borderRadius: '20px', borderLeft: `5px solid ${stat.color}`, animationDelay: `${idx * 0.1}s` }}>
+                                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                                    <div>
+                                        <div style={{ color: 'var(--text-muted)', fontSize: '0.85rem', fontWeight: 600, textTransform: 'uppercase', letterSpacing: '1px', marginBottom: '0.5rem' }}>{stat.label}</div>
+                                        <div style={{ fontSize: '1.8rem', fontWeight: 800 }}>{stat.value}</div>
+                                    </div>
+                                    <span style={{ fontSize: '2.5rem', opacity: 0.8 }}>{stat.icon}</span>
+                                </div>
+                            </div>
+                        ))}
+                    </div>
+                </>
+            )}
+
+            {isSpecialEventPreviewOpen && (
+                <div
+                    className="modal-overlay animate-fade-in"
+                    onClick={() => {
+                        if (!isExportingSpecialEventPdf) setIsSpecialEventPreviewOpen(false);
+                    }}
+                    style={{
+                        position: 'fixed',
+                        inset: 0,
+                        background: 'rgba(2, 6, 23, 0.88)',
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        zIndex: 3000,
+                        backdropFilter: 'blur(10px)',
+                        padding: '1rem'
+                    }}
+                >
+                    <div
+                        ref={specialEventDialogRef}
+                        role="dialog"
+                        aria-modal="true"
+                        aria-labelledby="special-event-preview-title"
+                        onClick={event => event.stopPropagation()}
+                        style={{
+                            width: '100%',
+                            maxWidth: '1000px',
+                            maxHeight: '90vh',
+                            background: '#f1f5f9',
+                            color: '#0f172a',
+                            border: '1px solid #cbd5e1',
+                            borderRadius: '20px',
+                            boxShadow: '0 24px 80px rgba(0, 0, 0, 0.45)',
+                            display: 'flex',
+                            flexDirection: 'column',
+                            overflow: 'hidden',
+                            fontFamily: 'Inter, Arial, sans-serif'
+                        }}
+                    >
+                        <div style={{
+                            display: 'flex',
+                            justifyContent: 'space-between',
+                            alignItems: 'center',
+                            gap: '1rem',
+                            padding: '1.25rem 1.5rem',
+                            color: '#ffffff',
+                            background: 'linear-gradient(120deg, #172554, #312e81)'
+                        }}>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '1rem' }}>
+                                <span style={{ fontSize: '2rem' }} aria-hidden="true">🎉</span>
+                                <div>
+                                    <h2 id="special-event-preview-title" style={{ margin: 0, fontSize: '1.35rem' }}>Special Event Items</h2>
+                                    <p style={{ margin: '0.3rem 0 0', color: '#cbd5e1', fontSize: '0.9rem' }}>
+                                        Review allocated items and download the report.
+                                    </p>
+                                </div>
+                            </div>
+                            <button
+                                type="button"
+                                aria-label="Close special event details"
+                                disabled={isExportingSpecialEventPdf}
+                                autoFocus
+                                onClick={() => setIsSpecialEventPreviewOpen(false)}
+                                style={{
+                                    width: '40px',
+                                    height: '40px',
+                                    border: '1px solid rgba(255,255,255,0.25)',
+                                    borderRadius: '12px',
+                                    background: 'rgba(255,255,255,0.1)',
+                                    color: '#ffffff',
+                                    fontSize: '1.2rem',
+                                    cursor: 'pointer'
+                                }}
+                            >
+                                ✕
+                            </button>
+                        </div>
+
+                        <div
+                            ref={specialEventScrollRef}
+                            style={{ overflowY: 'auto', flex: 1, minHeight: 0, padding: '1rem' }}
+                        >
+                            <div
+                                ref={specialEventPdfContentRef}
+                                style={{
+                                    width: '100%',
+                                    maxWidth: '820px',
+                                    boxSizing: 'border-box',
+                                    margin: '0 auto',
+                                    padding: '1.5rem',
+                                    borderRadius: '16px',
+                                    background: '#ffffff',
+                                    color: '#0f172a',
+                                    fontFamily: 'Arial, sans-serif'
+                                }}
+                            >
+                                <div style={{
+                                    display: 'flex',
+                                    justifyContent: 'space-between',
+                                    alignItems: 'flex-start',
+                                    gap: '1rem',
+                                    paddingBottom: '1.25rem',
+                                    borderBottom: '2px solid #e2e8f0'
+                                }}>
+                                    <div>
+                                        <div style={{ color: '#4f46e5', fontSize: '0.72rem', fontWeight: 800, letterSpacing: '1.5px', textTransform: 'uppercase' }}>
+                                            Food Tracker Expense Report
+                                        </div>
+                                        <h3 style={{ margin: '0.4rem 0', fontSize: '1.45rem' }}>Special Event Expenditure</h3>
+                                        <div style={{ color: '#64748b', fontSize: '0.9rem' }}>Period: {reportPeriodLabel}</div>
+                                    </div>
+                                    <div style={{
+                                        minWidth: '180px',
+                                        padding: '0.8rem 1rem',
+                                        borderRadius: '12px',
+                                        background: '#eef2ff',
+                                        color: '#312e81',
+                                        textAlign: 'right'
+                                    }}>
+                                        <div style={{ fontSize: '0.75rem', fontWeight: 700, textTransform: 'uppercase' }}>Special Event Total</div>
+                                        <div style={{ marginTop: '0.25rem', fontSize: '1.3rem', fontWeight: 800 }}>
+                                            {formatCurrency(purchaseTypeTotals.specialEvent)}
+                                        </div>
+                                    </div>
+                                </div>
+
+                                <div style={{ display: 'grid', gap: '0.8rem', paddingTop: '1.25rem' }}>
+                                    {specialEventDetails.length === 0 ? (
+                                        <div style={{
+                                            padding: '2rem',
+                                            border: '1px dashed #cbd5e1',
+                                            borderRadius: '12px',
+                                            color: '#64748b',
+                                            textAlign: 'center'
+                                        }}>
+                                            No special event items are available for this period.
+                                        </div>
+                                    ) : specialEventDetails.map((detail, idx) => (
+                                        <article
+                                            key={`${detail.month}-${detail.item_id}-${detail.purchase_reference}-${idx}`}
+                                            className="special-event-pdf-row"
+                                            style={{
+                                                padding: '1rem 1.1rem',
+                                                border: '1px solid #e2e8f0',
+                                                borderRadius: '14px',
+                                                background: '#ffffff',
+                                                breakInside: 'avoid',
+                                                pageBreakInside: 'avoid'
+                                            }}
+                                        >
+                                            <div style={{
+                                                display: 'flex',
+                                                justifyContent: 'space-between',
+                                                alignItems: 'flex-start',
+                                                gap: '1rem'
+                                            }}>
+                                                <div style={{ minWidth: 0 }}>
+                                                    <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '0.5rem' }}>
+                                                        <span style={{
+                                                            padding: '0.25rem 0.6rem',
+                                                            borderRadius: '999px',
+                                                            background: '#eef2ff',
+                                                            color: '#4338ca',
+                                                            fontSize: '0.72rem',
+                                                            fontWeight: 700
+                                                        }}>
+                                                            {formatMonthName(detail.month)}
+                                                        </span>
+                                                        <span style={{ color: '#64748b', fontSize: '0.75rem' }}>SPECIAL EVENT</span>
+                                                    </div>
+                                                    <h4 style={{ margin: '0.55rem 0 0.2rem', fontSize: '1.05rem' }}>{detail.item_name}</h4>
+                                                    <div style={{ color: '#475569', fontSize: '0.9rem' }}>{detail.event_name}</div>
+                                                </div>
+                                                <div style={{ minWidth: '130px', textAlign: 'right' }}>
+                                                    <div style={{ color: '#64748b', fontSize: '0.72rem', fontWeight: 700, textTransform: 'uppercase' }}>Allocated Cost</div>
+                                                    <div style={{ marginTop: '0.2rem', color: '#312e81', fontSize: '1.1rem', fontWeight: 800 }}>
+                                                        {formatCurrency(detail.amount)}
+                                                    </div>
+                                                </div>
+                                            </div>
+
+                                            <div style={{
+                                                display: 'grid',
+                                                gridTemplateColumns: 'repeat(auto-fit, minmax(135px, 1fr))',
+                                                gap: '0.8rem',
+                                                marginTop: '0.9rem',
+                                                paddingTop: '0.8rem',
+                                                borderTop: '1px solid #f1f5f9'
+                                            }}>
+                                                {[
+                                                    { label: 'Vendor', value: detail.vendor_name || '—' },
+                                                    { label: 'Quantity', value: `${Number(detail.quantity).toLocaleString('en-IN')} ${detail.unit}` },
+                                                    { label: 'Purchase Date', value: detail.purchase_date || '—' },
+                                                    { label: 'Purchase Reference', value: detail.purchase_reference || '—' }
+                                                ].map(meta => (
+                                                    <div key={meta.label}>
+                                                        <div style={{ color: '#64748b', fontSize: '0.68rem', fontWeight: 700, textTransform: 'uppercase' }}>{meta.label}</div>
+                                                        <div style={{ marginTop: '0.2rem', color: '#1e293b', fontSize: '0.82rem', overflowWrap: 'anywhere' }}>{meta.value}</div>
+                                                    </div>
+                                                ))}
+                                            </div>
+                                        </article>
+                                    ))}
+                                </div>
                             </div>
                         </div>
-                    ))}
+
+                        <div style={{
+                            display: 'flex',
+                            justifyContent: 'space-between',
+                            alignItems: 'center',
+                            gap: '1rem',
+                            padding: '0.9rem 1.25rem',
+                            borderTop: '1px solid #cbd5e1',
+                            background: '#ffffff'
+                        }}>
+                            <div>
+                                {specialEventPdfError && (
+                                    <div role="alert" style={{ color: '#b91c1c', fontSize: '0.85rem' }}>
+                                        {specialEventPdfError}
+                                    </div>
+                                )}
+                                {!specialEventPdfError && (
+                                    <span style={{ color: '#64748b', fontSize: '0.82rem' }}>
+                                        {specialEventDetails.length} item {specialEventDetails.length === 1 ? 'entry' : 'entries'}
+                                    </span>
+                                )}
+                            </div>
+                            <div style={{ display: 'flex', gap: '0.75rem' }}>
+                                <button
+                                    type="button"
+                                    className="secondary-btn"
+                                    disabled={isExportingSpecialEventPdf}
+                                    onClick={() => setIsSpecialEventPreviewOpen(false)}
+                                >
+                                    Close
+                                </button>
+                                <button
+                                    type="button"
+                                    className="action-btn"
+                                    disabled={isExportingSpecialEventPdf}
+                                    onClick={handleSpecialEventPdfDownload}
+                                >
+                                    {isExportingSpecialEventPdf ? 'Preparing PDF...' : 'Download PDF'}
+                                </button>
+                            </div>
+                        </div>
+                    </div>
                 </div>
             )}
 
